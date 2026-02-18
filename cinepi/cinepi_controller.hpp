@@ -90,6 +90,16 @@ class CinePIController : public CinePIState
             return ts_;
         }
 
+        void triggerRecording(){
+            bool new_state = !is_recording_;
+            redis_->set(CONTROL_KEY_RECORD, new_state ? "1" : "0");
+            redis_->publish(CHANNEL_CONTROLS, CONTROL_KEY_RECORD);
+        }
+
+        void triggerPhoto(){
+            redis_->publish(CHANNEL_CONTROLS, CONTROL_TRIGGER_STILL);
+        }
+
     protected:
 
     private:

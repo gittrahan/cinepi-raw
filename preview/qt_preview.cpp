@@ -5,6 +5,7 @@
  * qt_preview.cpp - Qt preview window
  */
 
+#include <atomic>
 #include <condition_variable>
 #include <iostream>
 #include <mutex>
@@ -16,11 +17,15 @@
 #include <QApplication>
 #include <QImage>
 #include <QMainWindow>
+#include <QMouseEvent>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QWidget>
 
 #include "preview.hpp"
+
+static constexpr int BUTTON_RADIUS = 22;
+static constexpr int BUTTON_MARGIN = 14;
 
 class MyMainWindow : public QMainWindow
 {
@@ -42,14 +47,54 @@ public:
 	{
 		image = QImage(size, QImage::Format_RGB888);
 		image.fill(0);
+		setMouseTracking(false);
 	}
 	QSize size;
 	QImage image;
+	std::atomic<bool> is_recording { false };
+	std::function<void()> record_callback;
+	std::function<void()> still_callback;
+
 protected:
+	QPoint recordCenter() const
+	{
+		return QPoint(BUTTON_MARGIN + BUTTON_RADIUS, height() - BUTTON_MARGIN - BUTTON_RADIUS);
+	}
+	QPoint stillCenter() const
+	{
+		return QPoint(BUTTON_MARGIN + BUTTON_RADIUS * 3 + BUTTON_MARGIN, height() - BUTTON_MARGIN - BUTTON_RADIUS);
+	}
 	void paintEvent(QPaintEvent *) override
 	{
 		QPainter painter(this);
 		painter.drawImage(rect(), image, image.rect());
+
+		painter.setRenderHint(QPainter::Antialiasing, true);
+
+		// Record button: red circle (bright when recording, dim when idle)
+		QPoint rc = recordCenter();
+		QColor recColor = is_recording.load() ? QColor(220, 30, 30) : QColor(160, 40, 40, 180);
+		painter.setPen(QPen(Qt::white, 2));
+		painter.setBrush(recColor);
+		painter.drawEllipse(rc, BUTTON_RADIUS, BUTTON_RADIUS);
+
+		// Photo button: white circle
+		QPoint sc = stillCenter();
+		painter.setPen(QPen(Qt::gray, 2));
+		painter.setBrush(QColor(240, 240, 240, 210));
+		painter.drawEllipse(sc, BUTTON_RADIUS, BUTTON_RADIUS);
+	}
+	void mousePressEvent(QMouseEvent *event) override
+	{
+		auto inCircle = [](QPoint pos, QPoint center, int r) {
+			QPoint d = pos - center;
+			return d.x() * d.x() + d.y() * d.y() <= r * r;
+		};
+		QPoint pos = event->pos();
+		if (inCircle(pos, recordCenter(), BUTTON_RADIUS) && record_callback)
+			record_callback();
+		else if (inCircle(pos, stillCenter(), BUTTON_RADIUS) && still_callback)
+			still_callback();
 	}
 	QSize sizeHint() const override { return size; }
 };
@@ -78,6 +123,24 @@ public:
 		thread_.join();
 	}
 	void SetInfoText(const std::string &text) override { main_window_->setWindowTitle(QString::fromStdString(text)); }
+	void SetRecording(bool recording) override
+	{
+		Preview::SetRecording(recording);
+		if (pane_)
+			pane_->is_recording.store(recording);
+	}
+	void SetRecordCallback(RecordCallback cb) override
+	{
+		Preview::SetRecordCallback(cb);
+		if (pane_)
+			pane_->record_callback = cb;
+	}
+	void SetStillCallback(StillCallback cb) override
+	{
+		Preview::SetStillCallback(cb);
+		if (pane_)
+			pane_->still_callback = cb;
+	}
 	virtual void Show(int fd, libcamera::Span<uint8_t> span, StreamInfo const &info) override
 	{
 		// Quick and simple nearest-neighbour-ish resampling is used here.

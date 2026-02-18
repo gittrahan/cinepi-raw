@@ -63,6 +63,7 @@ public:
 		encoder_->EncodeBuffer2(buffer->planes()[0].fd.get(), span.size(), mem, info, lospan.size(), lomem, loinfo, timestamp_ns / 1000, completed_request->metadata);
 	}
 	RawOptions *GetOptions() const { return static_cast<RawOptions *>(options_.get()); }
+	Preview *GetPreview() const { return LibcameraApp::GetPreview(); }
 	DngEncoder *GetEncoder() { return encoder_.get(); }
 	void StopEncoder() { encoder_.reset(); }
 

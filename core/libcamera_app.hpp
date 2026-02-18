@@ -133,6 +133,7 @@ public:
 
 protected:
 	std::unique_ptr<Options> options_;
+	Preview *GetPreview() const { return preview_.get(); }
 
 private:
 	template <typename T>

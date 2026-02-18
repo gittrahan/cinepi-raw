@@ -20,13 +20,18 @@ class Preview
 {
 public:
 	typedef std::function<void(int fd)> DoneCallback;
+	typedef std::function<void()> RecordCallback;
+	typedef std::function<void()> StillCallback;
 
 	Preview(Options const *options) : options_(options) {}
 	virtual ~Preview() {}
 	// This is where the application sets the callback it gets whenever the viewfinder
 	// is no longer displaying the buffer and it can be safely recycled.
 	void SetDoneCallback(DoneCallback callback) { done_callback_ = callback; }
+	virtual void SetRecordCallback(RecordCallback callback) { record_callback_ = callback; }
+	virtual void SetStillCallback(StillCallback callback) { still_callback_ = callback; }
 	virtual void SetInfoText(const std::string &text) {}
+	virtual void SetRecording(bool recording) { is_recording_ = recording; }
 	// Display the buffer. You get given the fd back in the BufferDoneCallback
 	// once its available for re-use.
 	virtual void Show(int fd, libcamera::Span<uint8_t> span, StreamInfo const &info) = 0;
@@ -40,6 +45,9 @@ public:
 
 protected:
 	DoneCallback done_callback_;
+	RecordCallback record_callback_;
+	StillCallback still_callback_;
+	bool is_recording_ = false;
 	Options const *options_;
 };
 

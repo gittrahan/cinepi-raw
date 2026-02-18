@@ -10,6 +10,7 @@
 #include "cinepi_controller.hpp"
 #include "dng_encoder.hpp"
 #include "output/output.hpp"
+#include "preview/preview.hpp"
 
 using namespace std::placeholders;
 
@@ -28,6 +29,12 @@ static void event_loop(CinePIRecorder &app, CinePIController &controller)
 	app.OpenCamera();
 	app.StartEncoder();
 	app.GetOptions()->sensor = app.CameraModel()->properties().get(libcamera::properties::Model).value_or(app.CameraId());
+
+	if (Preview *preview = app.GetPreview())
+	{
+		preview->SetRecordCallback([&controller]() { controller.triggerRecording(); });
+		preview->SetStillCallback([&controller]() { controller.triggerPhoto(); });
+	}
 
 	for (unsigned int count = 0; ; count++)
 	{
@@ -91,7 +98,9 @@ static void event_loop(CinePIRecorder &app, CinePIController &controller)
 		}
 
 		// show frame on display
-		app.ShowPreview(completed_request, app.VideoStream());        
+		if (Preview *preview = app.GetPreview())
+			preview->SetRecording(controller.isRecording());
+		app.ShowPreview(completed_request, app.VideoStream());
 	}
 }
 
