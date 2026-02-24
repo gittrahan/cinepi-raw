@@ -6,6 +6,9 @@
  */
 
 #include <chrono>
+#include <csignal>
+#include <atomic>
+#include <ctime>
 #include "cinepi_sound.hpp"
 #include "cinepi_controller.hpp"
 
@@ -15,6 +18,11 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 
 using namespace std::placeholders;
+
+static std::atomic<bool> g_take_still{false};
+static void still_signal_handler(int) {
+    g_take_still.store(true, std::memory_order_relaxed);
+}
 
 // The main even loop for the application.
 static void event_loop(CinePIRecorder &app, CinePIController &controller, CinePISound &sound)
@@ -89,6 +97,26 @@ static void event_loop(CinePIRecorder &app, CinePIController &controller, CinePI
 			sound.record_stop();
 		}
 
+		// check for still capture request
+		if (g_take_still.load(std::memory_order_relaxed) && !controller.isRecording()) {
+			g_take_still.store(false, std::memory_order_relaxed);
+			RawOptions *opts = app.GetOptions();
+			if (disk_mounted(opts)) {
+				char time_string[32];
+				std::time_t raw_time;
+				std::time(&raw_time);
+				std::tm *time_info = std::localtime(&raw_time);
+				std::strftime(time_string, sizeof(time_string), "%y-%m-%d_%H%M%S", time_info);
+				char still_folder[64];
+				snprintf(still_folder, sizeof(still_folder), "STILL_%s", time_string);
+				opts->folder = still_folder;
+				fs::create_directories(opts->mediaDest + "/" + opts->folder);
+				app.GetEncoder()->resetFrameCount();
+				app.EncodeBuffer(completed_request, app.RawStream(), app.LoresStream());
+				console->info("Still captured: {}", opts->folder);
+			}
+		}
+
 		// send frame to dng encoder and save to disk
 		if(controller.isRecording() && sound.isRecording() && controller.folderOpen){
 			// check to make sure our buffer is not full, stop recording if so. 
@@ -114,6 +142,8 @@ int main(int argc, char *argv[])
 		CinePIController controller(&app);
 
 		// libcamera::logSetTarget(libcamera::LoggingTargetNone);
+
+		signal(SIGUSR1, still_signal_handler);
 
 		RawOptions *options = app.GetOptions();
 		if (options->Parse(argc, argv))
