@@ -98,6 +98,11 @@ class CinePIController : public CinePIState
             return state;
         }
 
+        void toggleRec(){
+            trigger_ = !is_recording_ ? 1 : -1;
+            is_recording_ = !is_recording_;
+        }
+
 
     protected:
 

@@ -24,6 +24,11 @@ static void still_signal_handler(int) {
     g_take_still.store(true, std::memory_order_relaxed);
 }
 
+static std::atomic<bool> g_toggle_rec{false};
+static void rec_signal_handler(int) {
+    g_toggle_rec.store(true, std::memory_order_relaxed);
+}
+
 // The main even loop for the application.
 static void event_loop(CinePIRecorder &app, CinePIController &controller, CinePISound &sound)
 {
@@ -97,6 +102,12 @@ static void event_loop(CinePIRecorder &app, CinePIController &controller, CinePI
 			sound.record_stop();
 		}
 
+		// check for record toggle request from GUI
+		if (g_toggle_rec.load(std::memory_order_relaxed)) {
+			g_toggle_rec.store(false, std::memory_order_relaxed);
+			controller.toggleRec();
+		}
+
 		// check for still capture request
 		if (g_take_still.load(std::memory_order_relaxed) && !controller.isRecording()) {
 			g_take_still.store(false, std::memory_order_relaxed);
@@ -144,6 +155,7 @@ int main(int argc, char *argv[])
 		// libcamera::logSetTarget(libcamera::LoggingTargetNone);
 
 		signal(SIGUSR1, still_signal_handler);
+		signal(SIGUSR2, rec_signal_handler);
 
 		RawOptions *options = app.GetOptions();
 		if (options->Parse(argc, argv))
