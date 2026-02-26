@@ -186,8 +186,8 @@ void CinePIController::sync(){
     }
     
     options_->denoise = "off";
-    // options_->lores_width = options_->width >> 3;
-    // options_->lores_height = options_->height >> 3;
+    options_->lores_width = width_ >> 3;
+    options_->lores_height = height_ >> 3;
     options_->mode_string = "0:0:0:0";
 }
 
