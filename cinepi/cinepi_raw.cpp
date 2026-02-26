@@ -105,26 +105,35 @@ static void event_loop(CinePIRecorder &app, CinePIController &controller, CinePI
 		// check for record toggle request from GUI
 		if (g_toggle_rec.load(std::memory_order_relaxed)) {
 			g_toggle_rec.store(false, std::memory_order_relaxed);
+			console->warn("SIGUSR2 received: toggling record (currently {})", controller.isRecording() ? "recording" : "stopped");
 			controller.toggleRec();
 		}
 
 		// check for still capture request
-		if (g_take_still.load(std::memory_order_relaxed) && !controller.isRecording()) {
+		if (g_take_still.load(std::memory_order_relaxed)) {
 			g_take_still.store(false, std::memory_order_relaxed);
-			RawOptions *opts = app.GetOptions();
-			if (disk_mounted(opts)) {
-				char time_string[32];
-				std::time_t raw_time;
-				std::time(&raw_time);
-				std::tm *time_info = std::localtime(&raw_time);
-				std::strftime(time_string, sizeof(time_string), "%y-%m-%d_%H%M%S", time_info);
-				char still_folder[64];
-				snprintf(still_folder, sizeof(still_folder), "STILL_%s", time_string);
-				opts->folder = still_folder;
-				fs::create_directories(opts->mediaDest + "/" + opts->folder);
-				app.GetEncoder()->resetFrameCount();
-				app.EncodeBuffer(completed_request, app.RawStream(), app.LoresStream());
-				console->info("Still captured: {}", opts->folder);
+			console->warn("SIGUSR1 received: take still (recording={}, disk={})",
+				controller.isRecording(), disk_mounted(app.GetOptions()));
+			if (!controller.isRecording()) {
+				RawOptions *opts = app.GetOptions();
+				if (disk_mounted(opts)) {
+					char time_string[32];
+					std::time_t raw_time;
+					std::time(&raw_time);
+					std::tm *time_info = std::localtime(&raw_time);
+					std::strftime(time_string, sizeof(time_string), "%y-%m-%d_%H%M%S", time_info);
+					char still_folder[64];
+					snprintf(still_folder, sizeof(still_folder), "STILL_%s", time_string);
+					opts->folder = still_folder;
+					fs::create_directories(opts->mediaDest + "/" + opts->folder);
+					app.GetEncoder()->resetFrameCount();
+					app.EncodeBuffer(completed_request, app.RawStream(), app.LoresStream());
+					console->info("Still captured: {}", opts->folder);
+				} else {
+					console->warn("Still skipped: no disk mounted at {}", app.GetOptions()->mediaDest);
+				}
+			} else {
+				console->warn("Still skipped: currently recording");
 			}
 		}
 
