@@ -51,21 +51,8 @@ public:
 
 		FrameBuffer *buffer = completed_request->buffers[stream];
 
-		// BufferReadSync r1(this, completed_request->buffers[stream]);
-		// const std::vector<libcamera::Span<uint8_t>> mem = r1.Get();
-
-		auto main_image_start = std::chrono::high_resolution_clock::now();
-
-		BufferWriteSync w(this, completed_request->buffers[stream]);
-		const std::vector<libcamera::Span<uint8_t>> mem = w.Get();
-		uint16_t *ptr = (uint16_t *)mem[0].data();
-		for (unsigned int i = 0; i < mem[0].size(); i += 2)
-			*(ptr++) >>= 4;
-
-		auto main_image_end = std::chrono::high_resolution_clock::now();
-        auto main_image_duration = std::chrono::duration_cast<std::chrono::milliseconds>(main_image_end - main_image_start).count();
-
-        LOG(1,"main image written to dng: " << main_image_duration << "ms");
+		BufferReadSync r1(this, completed_request->buffers[stream]);
+		const std::vector<libcamera::Span<uint8_t>> mem = r1.Get();
 
 		BufferReadSync r2(this, completed_request->buffers[lostream]);
 		const std::vector<libcamera::Span<uint8_t>> lomem = r2.Get();

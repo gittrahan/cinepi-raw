@@ -119,6 +119,103 @@ static const std::map<PixelFormat, BayerFormat> bayer_formats =
 	{ formats::BGGR16_PISP_COMP1, { "BGGR-16-PISP", 16, TIFF_BGGR, false, true } },
 };
 
+// PISP COMP1 decompression (ported from image/dng.cpp)
+#define PISP_COMPRESS_OFFSET 2048
+#define PISP_COMPRESS_MODE   1
+
+static uint16_t pisp_postprocess(uint16_t a)
+{
+	return (uint16_t)std::min(0xFFFF, (int)a + PISP_COMPRESS_OFFSET);
+}
+
+static uint16_t pisp_dequantize(uint16_t q, int qmode)
+{
+	switch (qmode)
+	{
+	case 0:  return (q < 320) ? (uint16_t)(16 * q) : (uint16_t)(32 * (q - 160));
+	case 1:  return (uint16_t)(64 * q);
+	case 2:  return (uint16_t)(128 * q);
+	default: return (q < 94) ? (uint16_t)(256 * q) : (uint16_t)std::min(0xFFFF, 512 * (q - 47));
+	}
+}
+
+static void pisp_subblock(uint16_t *d, uint32_t w)
+{
+	int q[4];
+	int qmode = w & 3;
+	if (qmode < 3)
+	{
+		int field0 = (w >> 2) & 511;
+		int field1 = (w >> 11) & 127;
+		int field2 = (w >> 18) & 127;
+		int field3 = (w >> 25) & 127;
+		if (qmode == 2 && field0 >= 384)
+		{
+			q[1] = field0;
+			q[2] = field1 + 384;
+		}
+		else
+		{
+			q[1] = (field1 >= 64) ? field0 : field0 + 64 - field1;
+			q[2] = (field1 >= 64) ? field0 + field1 - 64 : field0;
+		}
+		int p1 = std::max(0, q[1] - 64); if (qmode == 2) p1 = std::min(384, p1);
+		int p2 = std::max(0, q[2] - 64); if (qmode == 2) p2 = std::min(384, p2);
+		q[0] = p1 + field2;
+		q[3] = p2 + field3;
+	}
+	else
+	{
+		int pack0 = (w >> 2) & 32767, pack1 = (w >> 17) & 32767;
+		q[0] = (pack0 & 15) + 16 * ((pack0 >> 8) / 11);
+		q[1] = (pack0 >> 4) % 176;
+		q[2] = (pack1 & 15) + 16 * ((pack1 >> 8) / 11);
+		q[3] = (pack1 >> 4) % 176;
+	}
+	d[0] = pisp_dequantize(q[0], qmode);
+	d[2] = pisp_dequantize(q[1], qmode);
+	d[4] = pisp_dequantize(q[2], qmode);
+	d[6] = pisp_dequantize(q[3], qmode);
+}
+
+// Decompress a full PISP COMP1 frame into dest (must be buf_w * height uint16_t,
+// where buf_w = (width + 7) & ~7).
+static void pisp_uncompress(uint8_t const *src, StreamInfo const &info, uint16_t *dest)
+{
+	unsigned int buf_w = (info.width + 7) & ~7;
+	for (unsigned int y = 0; y < info.height; ++y)
+	{
+		uint16_t *dp = dest + y * buf_w;
+		uint8_t const *sp = src + y * info.stride;
+		for (unsigned int x = 0; x < info.width; x += 8)
+		{
+			if (PISP_COMPRESS_MODE & 1)
+			{
+				uint32_t w0 = 0, w1 = 0;
+				for (int b = 0; b < 4; ++b) w0 |= (uint32_t)(*sp++) << (b * 8);
+				for (int b = 0; b < 4; ++b) w1 |= (uint32_t)(*sp++) << (b * 8);
+				pisp_subblock(dp, w0);
+				pisp_subblock(dp + 1, w1);
+				for (int i = 0; i < 8; ++i, ++dp)
+					*dp = pisp_postprocess(*dp);
+			}
+			else
+			{
+				for (int i = 0; i < 8; ++i)
+					*dp++ = pisp_postprocess((uint16_t)((*sp++) << 8));
+			}
+		}
+	}
+}
+
+static bool is_pisp_compressed(libcamera::PixelFormat const &fmt)
+{
+	return fmt == libcamera::formats::RGGB16_PISP_COMP1 ||
+	       fmt == libcamera::formats::GRBG16_PISP_COMP1 ||
+	       fmt == libcamera::formats::GBRG16_PISP_COMP1 ||
+	       fmt == libcamera::formats::BGGR16_PISP_COMP1;
+}
+
 void pack_8bit_data(const uint16_t* src, uint8_t* dst, size_t num_pixels) {
     for (size_t i = 0; i < num_pixels; i++) {
         dst[0] = src[i];
@@ -767,16 +864,47 @@ void DngEncoder::encodeThread(int num)
         frames_ = {encode_item.index};
         console->trace("Thread[{}] encode frame: {}", num, encode_item.index);
 
-        {   
+        {
             auto start_time = std::chrono::high_resolution_clock::now();
-            
+
+            // Decompress PISP COMP1 or copy plain 16-bit raw into a contiguous
+            // pixel buffer, then right-shift each value to 12-bit.
+            const unsigned int pw = encode_item.info.width;
+            const unsigned int ph = encode_item.info.height;
+            std::vector<uint16_t> pixels;
+            StreamInfo processed_info = encode_item.info;
+
+            if (is_pisp_compressed(encode_item.info.pixel_format))
+            {
+                // Decompress into a width-padded buffer (8-pixel alignment required),
+                // then compact to remove padding columns.
+                const unsigned int buf_w = (pw + 7) & ~7;
+                std::vector<uint16_t> padded(buf_w * ph);
+                pisp_uncompress((uint8_t const *)encode_item.mem, encode_item.info, padded.data());
+                pixels.resize(pw * ph);
+                for (unsigned int y = 0; y < ph; ++y)
+                    memcpy(pixels.data() + y * pw, padded.data() + y * buf_w, pw * sizeof(uint16_t));
+            }
+            else
+            {
+                // Plain 16-bit: copy row-by-row, respecting stride.
+                pixels.resize(pw * ph);
+                for (unsigned int y = 0; y < ph; ++y)
+                    memcpy(pixels.data() + y * pw,
+                           (const uint8_t *)encode_item.mem + y * encode_item.info.stride,
+                           pw * sizeof(uint16_t));
+            }
+            // Shift 16-bit container values down to 12-bit range.
+            for (auto &px : pixels) px >>= 4;
+            processed_info.stride = pw * 2;
+
             uint8_t *mem_tiff;
             if (posix_memalign((void **)&mem_tiff, BLOCK_SIZE, dng_info.buffer_size) != 0) {
                 perror("Error allocating aligned memory");
                 return;
             }
-            size_t tiff_size = dng_save(num,(const uint8_t*) mem_tiff,(const uint8_t*)encode_item.mem, encode_item.info, (const uint8_t*)encode_item.lomem, encode_item.loinfo, encode_item.losize, encode_item.met, encode_item.index);
-            DiskItem item = { mem_tiff, tiff_size, encode_item.info, encode_item.met, encode_item.timestamp_us, encode_item.index};
+            size_t tiff_size = dng_save(num, (const uint8_t*)mem_tiff, (const uint8_t*)pixels.data(), processed_info, (const uint8_t*)encode_item.lomem, encode_item.loinfo, encode_item.losize, encode_item.met, encode_item.index);
+            DiskItem item = { mem_tiff, tiff_size, processed_info, encode_item.met, encode_item.timestamp_us, encode_item.index};
 
             std::lock_guard<std::mutex> lock(disk_mutex_);
             disk_buffer_.push(std::move(item));
